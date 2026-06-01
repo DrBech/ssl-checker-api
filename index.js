@@ -1,41 +1,48 @@
-const express = require("express");
-const tls = require("tls");
-const app = express();
+import { serve } from "https://deno.land/std@0.208.0/http/server.ts";
 
-app.get("/check/:site", (req, res) => {
-  const site = req.params.site;
+serve(async (req) => {
+  const url = new URL(req.url);
+  const path = url.pathname;
 
-  const socket = tls.connect(443, site, { servername: site }, () => {
-    const cert = socket.getPeerCertificate();
-    socket.destroy();
-
-    if (!cert || !cert.valid_to) {
-      return res.status(500).json({ error: "Certificat inaccessible" });
-    }
-
-    const expiry = new Date(cert.valid_to);
-    const now = new Date();
-    const daysLeft = Math.floor((expiry - now) / (1000 * 60 * 60 * 24));
-
-    res.json({
-      site,
-      daysLeft,
-      expiry: expiry.toISOString().split("T")[0],
-      issuer: cert.issuer?.O || "inconnu"
+  if (path === "/health") {
+    return new Response(JSON.stringify({ status: "ok" }), {
+      headers: { "Content-Type": "application/json" }
     });
-  });
+  }
 
-  socket.on("error", (err) => {
-    res.status(500).json({ error: err.message });
-  });
+  const match = path.match(/^\/check\/(.+)$/);
+  if (!match) {
+    return new Response(JSON.stringify({ error: "Route introuvable" }), {
+      status: 404,
+      headers: { "Content-Type": "application/json" }
+    });
+  }
 
-  socket.setTimeout(10000, () => {
-    socket.destroy();
-    res.status(500).json({ error: "Timeout" });
-  });
-});
+  const site = match[1];
 
-app.get("/health", (req, res) => res.json({ status: "ok" }));
+  try {
+    const conn = await Deno.connectTls({ hostname: site, port: 443 });
+    const cert = conn.peerCertificate();
+    conn.close();
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`SSL Checker API running on port ${PORT}`));
+    if (!cert || !cert.validTo) throw new Error("Certificat inaccessible");
+
+    const expiry = new Date(cert.validTo);
+    const now = new Date();
+    const daysLeft = Math.ceil((expiry.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+    const issuer = cert.issuer?.O || cert.issuer?.CN || "Inconnu";
+
+    return new Response(JSON.stringify({
+      site,
+      daysLeft: daysLeft < 0 ? 0 : daysLeft,
+      expiry: expiry.toISOString().split("T")[0],
+      issuer
+    }), { headers: { "Content-Type": "application/json" } });
+
+  } catch (err) {
+    return new Response(JSON.stringify({ error: err.message }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" }
+    });
+  }
+}, { port: 8000 });
